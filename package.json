@@ -1,0 +1,22 @@
+{
+  "name": "area51-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "backend": "python backend/app.py",
+    "start": "concurrently -k -n vite,flask -c cyan,magenta \"npm:dev\" \"npm:backend\""
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "concurrently": "^9.0.0",
+    "vite": "^5.4.0"
+  }
+}
