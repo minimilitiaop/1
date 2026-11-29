@@ -1,11 +1,13 @@
-# language: python, file: app.py, target: Termux/py3.14, deps: flask requests
+# language: python, file: app.py, target: Termux/py3.14, deps: flask requests beautifulsoup4 lxml
 """
-Area51 web front. Endpoints:
-  /                     -> single-page UI
+Area51 web front. Flask backend + single-page HTML frontend.
+Endpoints:
+  /                     -> UI
   /api/menu             -> top-level menu
-  /api/list?url=&type=  -> paginated page list (site uses /root/N/)
-  /api/cat?url=         -> item listing (regex verified 45 hits)
-  /api/video?url=       -> .mp4 resolver (regex verified working)
+  /api/list?url=&type=  -> paginated page list (/root/N/ grammar)
+  /api/cat?url=         -> item listing (verified 45-hit regex)
+  /api/video?url=       -> .mp4 resolver (verified working)
+  /proxy?url=           -> streams media with Referer attached (Range-aware)
 """
 from __future__ import annotations
 
@@ -15,19 +17,20 @@ import unicodedata
 
 import requests
 import urllib3
-from flask import Flask, jsonify, request, render_template_string
 from bs4 import BeautifulSoup
+from flask import (Flask, Response, jsonify, render_template_string,
+                   request, stream_with_context)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-REFERER = "https://area51.porn/"
-BASE    = "https://area51.porn/"
-TOP_RATED = "https://area51.porn/top-rated/"
-LATEST    = "https://area51.porn/videos/"
-TAGS      = "https://area51.porn/tags/"
-MODELS    = "https://area51.porn/models/"
-CHANNELS  = "https://area51.porn/channels/"
-CATEGORIES = TAGS  # /categories/ 404s; point at tags until real path found
+REFERER    = "https://area51.porn/"
+BASE       = "https://area51.porn/"
+TOP_RATED  = "https://area51.porn/top-rated/"
+LATEST     = "https://area51.porn/videos/"
+TAGS       = "https://area51.porn/tags/"
+MODELS     = "https://area51.porn/models/"
+CHANNELS   = "https://area51.porn/channels/"
+CATEGORIES = TAGS  # /categories/ 404s; tags serves the same purpose
 
 HEADERS = {
     "User-Agent": (
@@ -47,6 +50,7 @@ _cache: dict[str, tuple[float, str]] = {}
 CACHE_TTL = 300
 
 
+# ----- helpers ---------------------------------------------------------------
 def fetch(url: str, allow_cache: bool = True) -> str:
     now = time.time()
     if allow_cache and url in _cache:
@@ -72,10 +76,10 @@ def clean(s: str) -> str:
 
 
 def page_url(root: str, n: int) -> str:
-    """Site grammar: /root/N/. /root/ and /root/1/ both serve page 1."""
     return f"{root.rstrip('/')}/{n}/"
 
 
+# ----- API endpoints ---------------------------------------------------------
 @app.route("/")
 def index():
     return render_template_string(INDEX_HTML)
@@ -113,21 +117,17 @@ def api_cat():
         return jsonify({"error": str(e)}), 502
 
     items = []
-    # category tiles (only present on /tags/, /models/, /channels/ style pages)
     for m in re.finditer(r'a class="item_cat" href="([^"]+)" title="([^"]+)"',
                          html, re.DOTALL):
         items.append({"name": clean(m.group(2)), "url": m.group(1), "thumb": None})
 
-    # video tiles — the confirmed 45-hit pattern
     for m in re.finditer(
         r'<div class="item.*?a href="([^"]+)" title="([^"]+)".*?src="([^"]+)"',
         html, re.DOTALL,
     ):
-        items.append({
-            "name": clean(m.group(2)),
-            "url": m.group(1),
-            "thumb": m.group(3),
-        })
+        items.append({"name": clean(m.group(2)),
+                      "url": m.group(1),
+                      "thumb": m.group(3)})
 
     seen, out = set(), []
     for it in items:
@@ -156,6 +156,61 @@ def api_video():
     return jsonify({"url": m.group(1).replace(".mp4/", ".mp4")})
 
 
+@app.route("/proxy")
+def proxy():
+    """
+    Streams a media URL server-side with Referer/Origin attached.
+    Range headers forwarded for seek. Chunked to keep memory flat on Termux.
+    """
+    url = request.args.get("url", "")
+    if not url:
+        return jsonify({"error": "url required"}), 400
+
+    req_headers = {
+        "User-Agent": HEADERS["User-Agent"],
+        "Referer":    REFERER,
+        "Origin":     REFERER.rstrip("/"),
+        "Accept":     "*/*",
+    }
+    range_header = request.headers.get("Range")
+    if range_header:
+        req_headers["Range"] = range_header
+
+    try:
+        upstream = _session.get(url, headers=req_headers, stream=True,
+                                timeout=(10, 120), verify=False)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+    if upstream.status_code >= 400:
+        upstream.close()
+        return jsonify({"error": f"upstream {upstream.status_code}"}), upstream.status_code
+
+    resp_headers = {
+        "Content-Type":  upstream.headers.get("Content-Type", "video/mp4"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    for h in ("Content-Length", "Content-Range"):
+        if h in upstream.headers:
+            resp_headers[h] = upstream.headers[h]
+
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return Response(
+        stream_with_context(generate()),
+        status=upstream.status_code,
+        headers=resp_headers,
+    )
+
+
+# ----- frontend --------------------------------------------------------------
 INDEX_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -363,7 +418,7 @@ async function playVideo(item) {
   player.src = '';
   try {
     const data = await api('/api/video?url=' + encodeURIComponent(item.url));
-    player.src = data.url;
+    player.src = '/proxy?url=' + encodeURIComponent(data.url);
     player.play().catch(() => {});
   } catch (e) {
     playerWrap.classList.remove('open');
@@ -382,6 +437,6 @@ window.addEventListener('DOMContentLoaded', () => pushView('menu', viewMenu));
 """
 
 if __name__ == "__main__":
-    # threaded=True is load-bearing on the dev server — one slow scrape
-    # blocks every request otherwise.
+    # threaded=True is load-bearing — without it a single slow scrape
+    # queues every other request behind it.
     app.run(host="0.0.0.0", port=8000, debug=False, threaded=True)
