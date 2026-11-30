@@ -19,22 +19,18 @@ const TAGS = "https://area51.porn/tags/";
 const CATEGORIES = TAGS;
 
 // --- CORS PROTECTION ---
-// Change this to your exact Render frontend URL when deploying.
-// Leave as "*" for local testing only.
+// Set ALLOWED_ORIGIN in Render environment variables to your exact URL.
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   
-  // If ALLOWED_ORIGIN is "*", let everyone in (dev mode)
-  // Otherwise, check if the origin matches exactly.
   if (ALLOWED_ORIGIN === "*" || origin === ALLOWED_ORIGIN) {
     res.setHeader('Access-Control-Allow-Origin', origin || ALLOWED_ORIGIN);
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
   }
   
-  // Handle preflight requests (needed for video Range headers)
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
@@ -48,7 +44,7 @@ const HEADERS = {
 };
 
 const cache = new Map();
-const CACHE_TTL = 300000;
+const CACHE_TTL = 300000; // 5 mins
 
 async function fetchHtml(url, allowCache = true) {
   if (allowCache && cache.has(url)) {
@@ -148,53 +144,69 @@ app.get('/api/video', async (req, res) => {
   }
 });
 
-// --- Bulletproof Stream Proxy ---
+// --- 302-Aware Stream Proxy ---
 app.get('/proxy', (req, res) => {
-  const url = req.query.url;
-  if (!url) return res.status(400).json({ error: "url required" });
+  const initialUrl = req.query.url;
+  if (!initialUrl) return res.status(400).json({ error: "url required" });
 
   const reqHeaders = {
     "User-Agent": HEADERS["User-Agent"],
     "Referer": REFERER,
     "Origin": "https://area51.porn",
-    "Accept": "*/*", // Relaxed to */* to prevent CDN matching issues
+    "Accept": "*/*",
   };
   
   if (req.headers.range) {
     reqHeaders["Range"] = req.headers.range;
   }
 
-  const isHttps = url.startsWith('https');
-  const client = isHttps ? https : http;
+  let redirects = 0;
+  const maxRedirects = 5;
 
-  const proxyReq = client.get(url, { headers: reqHeaders }, (proxyRes) => {
-    if (proxyRes.statusCode >= 400) {
-      res.status(proxyRes.statusCode).json({ error: `CDN error ${proxyRes.statusCode}` });
-      return;
-    }
+  const fetchStream = (url) => {
+    const isHttps = url.startsWith('https');
+    const client = isHttps ? https : http;
 
-    res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'video/mp4');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'no-store');
-    
-    // Must explicitly pass Content-Length and Range for the video player to buffer
-    if (proxyRes.headers['content-length']) {
-      res.setHeader('Content-Length', proxyRes.headers['content-length']);
-    }
-    if (proxyRes.headers['content-range']) {
-      res.setHeader('Content-Range', proxyRes.headers['content-range']);
-    }
+    const proxyReq = client.get(url, { headers: reqHeaders }, (proxyRes) => {
+      // Handle 301, 302, 307, 308
+      if ([301, 302, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
+        if (redirects >= maxRedirects) {
+          if (!res.headersSent) res.status(508).json({ error: "Too many redirects" });
+          return;
+        }
+        redirects++;
+        const nextUrl = new URL(proxyRes.headers.location, url).href;
+        proxyRes.resume(); // consume body
+        fetchStream(nextUrl);
+        return;
+      }
 
-    // Strip Content-Encoding to prevent double-compression corruption
-    res.removeHeader('Content-Encoding');
+      if (proxyRes.statusCode >= 400) {
+        if (!res.headersSent) res.status(proxyRes.statusCode).json({ error: `CDN error ${proxyRes.statusCode}` });
+        return;
+      }
 
-    res.writeHead(proxyRes.statusCode);
-    proxyRes.pipe(res);
-  });
+      res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'no-store');
+      
+      if (proxyRes.headers['content-length']) {
+        res.setHeader('Content-Length', proxyRes.headers['content-length']);
+      }
+      if (proxyRes.headers['content-range']) {
+        res.setHeader('Content-Range', proxyRes.headers['content-range']);
+      }
 
-  proxyReq.on('error', (err) => {
-    if (!res.headersSent) res.status(502).json({ error: err.message });
-  });
+      res.writeHead(proxyRes.statusCode);
+      proxyRes.pipe(res);
+    });
+
+    proxyReq.on('error', (err) => {
+      if (!res.headersSent) res.status(502).json({ error: err.message });
+    });
+  };
+
+  fetchStream(initialUrl);
 });
 
 // --- Frontend ---
