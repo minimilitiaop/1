@@ -1,21 +1,187 @@
-// language: javascript, file: server.js
-/**
- * Optional dev proxy — mirrors what vite.config.js already does.
- * Run alongside Flask if you want a single origin on :3000 instead of :5173.
- *   node server.js
- */
-import http from 'node:http';
-import { createProxyMiddleware } from 'http-proxy-middleware';
+// language: javascript, file: index.js
 import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as cheerio from 'cheerio';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
-const TARGET = process.env.BACKEND_URL || 'http://localhost:8000';
+const PORT = process.env.PORT || 8000;
 
-app.use('/api',   createProxyMiddleware({ target: TARGET, changeOrigin: true }));
-app.use('/proxy', createProxyMiddleware({ target: TARGET, changeOrigin: true }));
+const REFERER = "https://area51.porn/";
+const BASE = "https://area51.porn/";
+const TOP_RATED = "https://area51.porn/top-rated/";
+const LATEST = "https://area51.porn/videos/";
+const TAGS = "https://area51.porn/tags/";
+const CATEGORIES = TAGS;
 
-const server = http.createServer(app);
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`dev proxy on :${PORT} → ${TARGET}`);
+const HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+  "Referer": REFERER,
+  "Accept-Language": "en-US,en;q=0.9",
+};
+
+// Simple in-memory cache
+const cache = new Map();
+const CACHE_TTL = 300000; // 5 mins
+
+async function fetchHtml(url, allowCache = true) {
+  if (allowCache && cache.has(url)) {
+    const { ts, html } = cache.get(url);
+    if (Date.now() - ts < CACHE_TTL) return html;
+  }
+  
+  const res = await fetch(url, { headers: HEADERS });
+  if (!res.ok) throw new Error(`Upstream ${res.status}`);
+  const html = await res.text();
+  
+  if (allowCache) cache.set(url, { ts: Date.now(), html });
+  return html;
+}
+
+function cleanName(str) {
+  if (!str) return "";
+  return str.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+
+function pageUrl(root, n) {
+  return `${root.replace(/\/$/, '')}/${n}/`;
+}
+
+// --- API Routes ---
+
+app.get('/api/menu', (req, res) => {
+  res.json([
+    { key: "TOP RATED", label: "Top Rated", url: TOP_RATED },
+    { key: "LATEST", label: "Latest", url: LATEST },
+    { key: "CATEGORIES", label: "Categories", url: CATEGORIES },
+    { key: "SEARCH", label: "Search", url: TAGS },
+  ]);
+});
+
+app.get('/api/list', (req, res) => {
+  const baseUrl = req.query.url;
+  if (!baseUrl) return res.status(400).json({ error: "url required" });
+  
+  const items = [];
+  for (let i = 1; i <= 100; i++) {
+    items.push({ name: `Page ${i}`, url: pageUrl(baseUrl, i) });
+  }
+  res.json({ items });
+});
+
+app.get('/api/cat', async (req, res) => {
+  const url = req.query.url;
+  if (!url) return res.status(400).json({ error: "url required" });
+
+  try {
+    const html = await fetchHtml(url);
+    const items = [];
+    const seen = new Set();
+
+    // Regexes ported exactly from the verified Python version
+    const videoRegex = /<div class="item.*?a href="([^"]+)" title="([^"]+)".*?src="([^"]+)"/gs;
+    let match;
+    while ((match = videoRegex.exec(html)) !== null) {
+      if (!seen.has(match[1])) {
+        seen.add(match[1]);
+        items.push({
+          name: cleanName(cheerio.load(match[2]).text()),
+          url: match[1],
+          thumb: match[3]
+        });
+      }
+    }
+
+    const catRegex = /a class="item_cat" href="([^"]+)" title="([^"]+)"/gs;
+    while ((match = catRegex.exec(html)) !== null) {
+      if (!seen.has(match[1])) {
+        seen.add(match[1]);
+        items.push({
+          name: cleanName(match[2]),
+          url: match[1],
+          thumb: null
+        });
+      }
+    }
+
+    res.json({ items });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+app.get('/api/video', async (req, res) => {
+  const url = req.query.url;
+  if (!url) return res.status(400).json({ error: "url required" });
+
+  try {
+    const html = await fetchHtml(url, false);
+    const match = html.match(/video_url:\s*'([^']+)'/) || html.match(/video_url:\s*"([^"]+)"/);
+    
+    if (!match) return res.status(404).json({ error: "no stream url found" });
+    
+    const streamUrl = match[1].replace(".mp4/", ".mp4");
+    res.json({ url: streamUrl });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+// --- Stream Proxy ---
+app.get('/proxy', async (req, res) => {
+  const url = req.query.url;
+  if (!url) return res.status(400).json({ error: "url required" });
+
+  try {
+    const reqHeaders = {
+      "User-Agent": HEADERS["User-Agent"],
+      "Referer": REFERER,
+      "Origin": REFERER.replace(/\/$/, ''),
+      "Accept": "*/*"
+    };
+    if (req.headers.range) reqHeaders["Range"] = req.headers.range;
+
+    const upstream = await fetch(url, { headers: reqHeaders });
+    
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({ error: `Upstream ${upstream.status}` });
+    }
+
+    res.setHeader('Content-Type', upstream.headers.get('Content-Type') || 'video/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'no-store');
+    
+    const cl = upstream.headers.get('Content-Length');
+    const cr = upstream.headers.get('Content-Range');
+    if (cl) res.setHeader('Content-Length', cl);
+    if (cr) res.setHeader('Content-Range', cr);
+
+    // Stream Node web ReadableStream directly to Express response
+    const reader = upstream.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(value);
+    }
+    res.end();
+  } catch (e) {
+    if (!res.headersSent) res.status(502).json({ error: e.message });
+    else res.end();
+  }
+});
+
+// --- Static Frontend ---
+// Serves public/index.html at the root, and all assets
+app.use(express.static(path.join(__dirname, 'public')));
+
+// SPA fallback — any unmatched route gets index.html
+app.use((req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
 });
