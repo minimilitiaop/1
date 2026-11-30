@@ -13,11 +13,33 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 
 const REFERER = "https://area51.porn/";
-const BASE = "https://area51.porn/";
 const TOP_RATED = "https://area51.porn/top-rated/";
 const LATEST = "https://area51.porn/videos/";
 const TAGS = "https://area51.porn/tags/";
 const CATEGORIES = TAGS;
+
+// --- CORS PROTECTION ---
+// Change this to your exact Render frontend URL when deploying.
+// Leave as "*" for local testing only.
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  
+  // If ALLOWED_ORIGIN is "*", let everyone in (dev mode)
+  // Otherwise, check if the origin matches exactly.
+  if (ALLOWED_ORIGIN === "*" || origin === ALLOWED_ORIGIN) {
+    res.setHeader('Access-Control-Allow-Origin', origin || ALLOWED_ORIGIN);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+  }
+  
+  // Handle preflight requests (needed for video Range headers)
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
 
 const HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -25,9 +47,8 @@ const HEADERS = {
   "Accept-Language": "en-US,en;q=0.9",
 };
 
-// Simple in-memory cache
 const cache = new Map();
-const CACHE_TTL = 300000; // 5 mins
+const CACHE_TTL = 300000;
 
 async function fetchHtml(url, allowCache = true) {
   if (allowCache && cache.has(url)) {
@@ -127,26 +148,16 @@ app.get('/api/video', async (req, res) => {
   }
 });
 
-// --- Hardened Stream Proxy ---
-app.options('/proxy', (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-  res.sendStatus(204);
-});
-
+// --- Bulletproof Stream Proxy ---
 app.get('/proxy', (req, res) => {
   const url = req.query.url;
   if (!url) return res.status(400).json({ error: "url required" });
 
-  // Forward ALL relevant headers so the CDN thinks a real browser is asking
   const reqHeaders = {
     "User-Agent": HEADERS["User-Agent"],
     "Referer": REFERER,
     "Origin": "https://area51.porn",
-    "Accept": "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Connection": "keep-alive"
+    "Accept": "*/*", // Relaxed to */* to prevent CDN matching issues
   };
   
   if (req.headers.range) {
@@ -157,18 +168,16 @@ app.get('/proxy', (req, res) => {
   const client = isHttps ? https : http;
 
   const proxyReq = client.get(url, { headers: reqHeaders }, (proxyRes) => {
-    // Handle upstream errors cleanly
     if (proxyRes.statusCode >= 400) {
       res.status(proxyRes.statusCode).json({ error: `CDN error ${proxyRes.statusCode}` });
       return;
     }
 
-    // Copy essential headers back
-    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'video/mp4');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-store');
     
+    // Must explicitly pass Content-Length and Range for the video player to buffer
     if (proxyRes.headers['content-length']) {
       res.setHeader('Content-Length', proxyRes.headers['content-length']);
     }
@@ -176,10 +185,10 @@ app.get('/proxy', (req, res) => {
       res.setHeader('Content-Range', proxyRes.headers['content-range']);
     }
 
-    // Status 206 = Partial Content (seeking works)
-    res.writeHead(proxyRes.statusCode);
+    // Strip Content-Encoding to prevent double-compression corruption
+    res.removeHeader('Content-Encoding');
 
-    // Pipe directly, bypassing fetch() memory buffering entirely
+    res.writeHead(proxyRes.statusCode);
     proxyRes.pipe(res);
   });
 
@@ -190,7 +199,6 @@ app.get('/proxy', (req, res) => {
 
 // --- Frontend ---
 app.use(express.static(path.join(__dirname, 'public')));
-
 app.use((req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
