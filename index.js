@@ -3,6 +3,8 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as cheerio from 'cheerio';
+import https from 'node:https';
+import http from 'node:http';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,7 +20,7 @@ const TAGS = "https://area51.porn/tags/";
 const CATEGORIES = TAGS;
 
 const HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
   "Referer": REFERER,
   "Accept-Language": "en-US,en;q=0.9",
 };
@@ -66,7 +68,7 @@ app.get('/api/list', (req, res) => {
   if (!baseUrl) return res.status(400).json({ error: "url required" });
   
   const items = [];
-  for (let i = 1; i <= 100; i++) {
+  for (let i = 1; i <= 50; i++) {
     items.push({ name: `Page ${i}`, url: pageUrl(baseUrl, i) });
   }
   res.json({ items });
@@ -81,7 +83,6 @@ app.get('/api/cat', async (req, res) => {
     const items = [];
     const seen = new Set();
 
-    // Regexes ported exactly from the verified Python version
     const videoRegex = /<div class="item.*?a href="([^"]+)" title="([^"]+)".*?src="([^"]+)"/gs;
     let match;
     while ((match = videoRegex.exec(html)) !== null) {
@@ -99,11 +100,7 @@ app.get('/api/cat', async (req, res) => {
     while ((match = catRegex.exec(html)) !== null) {
       if (!seen.has(match[1])) {
         seen.add(match[1]);
-        items.push({
-          name: cleanName(match[2]),
-          url: match[1],
-          thumb: null
-        });
+        items.push({ name: cleanName(match[2]), url: match[1], thumb: null });
       }
     }
 
@@ -130,54 +127,70 @@ app.get('/api/video', async (req, res) => {
   }
 });
 
-// --- Stream Proxy ---
-app.get('/proxy', async (req, res) => {
+// --- Hardened Stream Proxy ---
+app.options('/proxy', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+  res.sendStatus(204);
+});
+
+app.get('/proxy', (req, res) => {
   const url = req.query.url;
   if (!url) return res.status(400).json({ error: "url required" });
 
-  try {
-    const reqHeaders = {
-      "User-Agent": HEADERS["User-Agent"],
-      "Referer": REFERER,
-      "Origin": REFERER.replace(/\/$/, ''),
-      "Accept": "*/*"
-    };
-    if (req.headers.range) reqHeaders["Range"] = req.headers.range;
+  // Forward ALL relevant headers so the CDN thinks a real browser is asking
+  const reqHeaders = {
+    "User-Agent": HEADERS["User-Agent"],
+    "Referer": REFERER,
+    "Origin": "https://area51.porn",
+    "Accept": "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Connection": "keep-alive"
+  };
+  
+  if (req.headers.range) {
+    reqHeaders["Range"] = req.headers.range;
+  }
 
-    const upstream = await fetch(url, { headers: reqHeaders });
-    
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({ error: `Upstream ${upstream.status}` });
+  const isHttps = url.startsWith('https');
+  const client = isHttps ? https : http;
+
+  const proxyReq = client.get(url, { headers: reqHeaders }, (proxyRes) => {
+    // Handle upstream errors cleanly
+    if (proxyRes.statusCode >= 400) {
+      res.status(proxyRes.statusCode).json({ error: `CDN error ${proxyRes.statusCode}` });
+      return;
     }
 
-    res.setHeader('Content-Type', upstream.headers.get('Content-Type') || 'video/mp4');
+    // Copy essential headers back
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'video/mp4');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-store');
     
-    const cl = upstream.headers.get('Content-Length');
-    const cr = upstream.headers.get('Content-Range');
-    if (cl) res.setHeader('Content-Length', cl);
-    if (cr) res.setHeader('Content-Range', cr);
-
-    // Stream Node web ReadableStream directly to Express response
-    const reader = upstream.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      res.write(value);
+    if (proxyRes.headers['content-length']) {
+      res.setHeader('Content-Length', proxyRes.headers['content-length']);
     }
-    res.end();
-  } catch (e) {
-    if (!res.headersSent) res.status(502).json({ error: e.message });
-    else res.end();
-  }
+    if (proxyRes.headers['content-range']) {
+      res.setHeader('Content-Range', proxyRes.headers['content-range']);
+    }
+
+    // Status 206 = Partial Content (seeking works)
+    res.writeHead(proxyRes.statusCode);
+
+    // Pipe directly, bypassing fetch() memory buffering entirely
+    proxyRes.pipe(res);
+  });
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) res.status(502).json({ error: err.message });
+  });
 });
 
-// --- Static Frontend ---
-// Serves public/index.html at the root, and all assets
+// --- Frontend ---
 app.use(express.static(path.join(__dirname, 'public')));
 
-// SPA fallback — any unmatched route gets index.html
 app.use((req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
