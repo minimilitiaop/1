@@ -5,31 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Area51</title>
 <style>
-  :root { --bg:#0b0b0d; --panel:#141418; --fg:#e7e7ea; --dim:#8a8a92; --acc:#ff3b6b; }
+  :root { --bg:#0b0b0d; --panel:#141418; --fg:#e7e7ea; --dim:#8a8a92; --acc:#ff3b6b; --border:#222; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font: 15px/1.4 system-ui, sans-serif; }
-  header { padding:14px 16px; display:flex; align-items:center; gap:12px; border-bottom:1px solid #222; position:sticky; top:0; background:var(--bg); z-index:5; }
-  header h1 { margin:0; font-size:18px; color:var(--acc); }
-  #crumb { color:var(--dim); font-size:13px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  main { padding:14px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
-  .card { background:var(--panel); border-radius:10px; overflow:hidden; cursor:pointer; transition:transform .12s; }
-  .card:hover { transform:translateY(-2px); }
-  .card .thumb { width:100%; aspect-ratio:16/10; background:#222 center/cover no-repeat; }
-  .card .meta { padding:8px 10px; }
-  .card .name { font-size:13px; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-  .menu a { display:block; padding:14px 16px; background:var(--panel); border-radius:10px; color:var(--fg); text-decoration:none; margin-bottom:10px; font-weight:600; }
-  .menu a:hover { outline:1px solid var(--acc); }
-  .search { display:flex; gap:8px; margin-bottom:14px; }
-  .search input { flex:1; padding:10px; background:var(--panel); border:1px solid #222; color:var(--fg); border-radius:8px; }
-  .search button { padding:10px 16px; background:var(--acc); color:#fff; border:0; border-radius:8px; font-weight:600; cursor:pointer; }
-  .back { background:transparent; color:var(--dim); border:1px solid #222; padding:6px 12px; border-radius:6px; cursor:pointer; }
-  #player-wrap { position:fixed; inset:0; background:rgba(0,0,0,.95); display:none; align-items:center; justify-content:center; z-index:20; padding:10px; }
+  body { margin:0; background:var(--bg); color:var(--fg); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+  
+  header { padding:16px 20px; display:flex; align-items:center; gap:16px; border-bottom:1px solid var(--border); position:sticky; top:0; background:rgba(11,11,13,0.95); backdrop-filter:blur(10px); z-index:10; }
+  header h1 { margin:0; font-size:20px; letter-spacing:1px; color:var(--acc); }
+  #crumb { color:var(--dim); font-size:14px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  
+  main { padding:24px 20px; max-width:1400px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:16px; }
+  
+  .card { background:var(--panel); border-radius:12px; overflow:hidden; cursor:pointer; transition:transform .15s, box-shadow .15s; border:1px solid var(--border); }
+  .card:hover { transform:translateY(-4px); box-shadow:0 8px 24px rgba(0,0,0,.5); border-color:#333; }
+  .card .thumb { width:100%; aspect-ratio:16/9; background:#1a1a20 center/cover no-repeat; }
+  .card .meta { padding:12px 14px; }
+  .card .name { font-size:14px; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--fg); }
+  
+  .menu { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:16px; }
+  .menu a { display:flex; align-items:center; justify-content:center; padding:32px 20px; background:var(--panel); border-radius:12px; color:var(--fg); text-decoration:none; font-weight:600; font-size:18px; border:1px solid var(--border); transition:all .15s; }
+  .menu a:hover { border-color:var(--acc); color:var(--acc); }
+  
+  .search-wrap { display:flex; gap:12px; margin-bottom:24px; }
+  .search-wrap input { flex:1; padding:12px 16px; background:var(--panel); border:1px solid var(--border); color:var(--fg); border-radius:10px; font-size:15px; outline:none; }
+  .search-wrap input:focus { border-color:var(--acc); }
+  .search-wrap button { padding:12px 24px; background:var(--acc); color:#fff; border:0; border-radius:10px; font-weight:600; cursor:pointer; font-size:15px; }
+  
+  .back { background:var(--panel); color:var(--fg); border:1px solid var(--border); padding:8px 16px; border-radius:8px; cursor:pointer; font-size:14px; font-weight:600; }
+  .back:hover { border-color:var(--acc); }
+  
+  #player-wrap { position:fixed; inset:0; background:rgba(0,0,0,.98); display:none; align-items:center; justify-content:center; z-index:50; padding:20px; flex-direction:column; gap:20px; }
   #player-wrap.open { display:flex; }
-  #player-wrap video { max-width:100%; max-height:100%; border-radius:8px; }
-  #player-close { position:absolute; top:14px; right:14px; background:var(--acc); border:0; padding:8px 14px; color:#fff; border-radius:6px; cursor:pointer; font-weight:bold; }
-  .err { color:#ff8080; padding:12px; background:#1a0e10; border-radius:8px; }
-  .loader { color:var(--dim); padding:20px; text-align:center; }
+  #player-title { color:var(--fg); font-size:16px; font-weight:600; max-width:800px; text-align:center; margin-top:20px; }
+  #player-wrap video { width:100%; max-width:1000px; max-height:70vh; border-radius:12px; background:#000; box-shadow:0 10px 40px rgba(0,0,0,.8); }
+  #player-close { position:absolute; top:24px; right:24px; background:var(--acc); border:0; padding:10px 20px; color:#fff; border-radius:8px; cursor:pointer; font-weight:bold; font-size:15px; }
+  
+  .err { color:#ff8080; padding:16px; background:#1a0e10; border-radius:10px; border:1px solid #3a1c20; text-align:center; }
+  .loader { color:var(--dim); padding:40px; text-align:center; font-size:15px; }
 </style>
 </head>
 <body>
@@ -39,16 +51,17 @@
   <button class="back" id="back" style="display:none;">← back</button>
 </header>
 <main>
-  <div id="search-bar" class="search" style="display:none;">
-    <input id="search-input" placeholder="search tag…" autocomplete="off">
-    <button id="search-go">search</button>
+  <div id="search-bar" class="search-wrap" style="display:none;">
+    <input id="search-input" placeholder="Search tags, models, or categories…" autocomplete="off">
+    <button id="search-go">Search</button>
   </div>
   <div id="content"><div class="loader">loading…</div></div>
 </main>
 
 <div id="player-wrap">
-  <button id="player-close">close</button>
-  <video id="player" controls playsinline></video>
+  <button id="player-close">✕ Close</button>
+  <video id="player" controls playsinline crossorigin="anonymous"></video>
+  <div id="player-title"></div>
 </div>
 
 <script>
@@ -60,6 +73,7 @@ const searchIn = document.getElementById('search-input');
 const searchGo = document.getElementById('search-go');
 const playerWrap = document.getElementById('player-wrap');
 const player = document.getElementById('player');
+const playerTitle = document.getElementById('player-title');
 
 const stack = [];
 
@@ -89,21 +103,25 @@ async function viewMenu() {
   crumb.textContent = 'menu';
   searchBar.style.display = 'none';
   content.innerHTML = '<div class="loader">loading…</div>';
-  const menu = await api('/api/menu');
-  const wrap = document.createElement('div');
-  wrap.className = 'menu';
-  menu.forEach(item => {
-    const a = document.createElement('a');
-    a.href = '#';
-    a.textContent = item.label;
-    a.onclick = (e) => {
-      e.preventDefault();
-      if (item.key === 'SEARCH') { searchBar.style.display = 'flex'; searchIn.focus(); return; }
-      pushView(item.label, () => viewList(item));
-    };
-    wrap.appendChild(a);
-  });
-  content.replaceChildren(wrap);
+  try {
+    const menu = await api('/api/menu');
+    const wrap = document.createElement('div');
+    wrap.className = 'menu';
+    menu.forEach(item => {
+      const a = document.createElement('a');
+      a.href = '#';
+      a.textContent = item.label;
+      a.onclick = (e) => {
+        e.preventDefault();
+        if (item.key === 'SEARCH') { searchBar.style.display = 'flex'; searchIn.focus(); return; }
+        pushView(item.label, () => viewList(item));
+      };
+      wrap.appendChild(a);
+    });
+    content.replaceChildren(wrap);
+  } catch (e) {
+    content.innerHTML = `<div class="err">${e.message}</div>`;
+  }
 }
 
 searchGo.onclick = () => {
@@ -165,6 +183,7 @@ async function viewCat(pageItem, kind) {
 async function playVideo(item) {
   playerWrap.classList.add('open');
   player.src = '';
+  playerTitle.textContent = item.name;
   try {
     const data = await api('/api/video?url=' + encodeURIComponent(item.url));
     player.src = '/proxy?url=' + encodeURIComponent(data.url);
@@ -179,7 +198,6 @@ document.getElementById('player-close').onclick = () => {
   player.pause(); player.src = ''; playerWrap.classList.remove('open');
 };
 
-// Boot
 pushView('menu', viewMenu);
 </script>
 </body>
