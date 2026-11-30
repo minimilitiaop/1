@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Area51</title>
+<style>
+  :root { --bg:#0b0b0d; --panel:#141418; --fg:#e7e7ea; --dim:#8a8a92; --acc:#ff3b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font: 15px/1.4 system-ui, sans-serif; }
+  header { padding:14px 16px; display:flex; align-items:center; gap:12px; border-bottom:1px solid #222; position:sticky; top:0; background:var(--bg); z-index:5; }
+  header h1 { margin:0; font-size:18px; color:var(--acc); }
+  #crumb { color:var(--dim); font-size:13px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  main { padding:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .card { background:var(--panel); border-radius:10px; overflow:hidden; cursor:pointer; transition:transform .12s; }
+  .card:hover { transform:translateY(-2px); }
+  .card .thumb { width:100%; aspect-ratio:16/10; background:#222 center/cover no-repeat; }
+  .card .meta { padding:8px 10px; }
+  .card .name { font-size:13px; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .menu a { display:block; padding:14px 16px; background:var(--panel); border-radius:10px; color:var(--fg); text-decoration:none; margin-bottom:10px; font-weight:600; }
+  .menu a:hover { outline:1px solid var(--acc); }
+  .search { display:flex; gap:8px; margin-bottom:14px; }
+  .search input { flex:1; padding:10px; background:var(--panel); border:1px solid #222; color:var(--fg); border-radius:8px; }
+  .search button { padding:10px 16px; background:var(--acc); color:#fff; border:0; border-radius:8px; font-weight:600; cursor:pointer; }
+  .back { background:transparent; color:var(--dim); border:1px solid #222; padding:6px 12px; border-radius:6px; cursor:pointer; }
+  #player-wrap { position:fixed; inset:0; background:rgba(0,0,0,.95); display:none; align-items:center; justify-content:center; z-index:20; padding:10px; }
+  #player-wrap.open { display:flex; }
+  #player-wrap video { max-width:100%; max-height:100%; border-radius:8px; }
+  #player-close { position:absolute; top:14px; right:14px; background:var(--acc); border:0; padding:8px 14px; color:#fff; border-radius:6px; cursor:pointer; font-weight:bold; }
+  .err { color:#ff8080; padding:12px; background:#1a0e10; border-radius:8px; }
+  .loader { color:var(--dim); padding:20px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AREA51</h1>
+  <span id="crumb">menu</span>
+  <button class="back" id="back" style="display:none;">← back</button>
+</header>
+<main>
+  <div id="search-bar" class="search" style="display:none;">
+    <input id="search-input" placeholder="search tag…" autocomplete="off">
+    <button id="search-go">search</button>
+  </div>
+  <div id="content"><div class="loader">loading…</div></div>
+</main>
+
+<div id="player-wrap">
+  <button id="player-close">close</button>
+  <video id="player" controls playsinline></video>
+</div>
+
+<script>
+const content = document.getElementById('content');
+const crumb = document.getElementById('crumb');
+const backBtn = document.getElementById('back');
+const searchBar = document.getElementById('search-bar');
+const searchIn = document.getElementById('search-input');
+const searchGo = document.getElementById('search-go');
+const playerWrap = document.getElementById('player-wrap');
+const player = document.getElementById('player');
+
+const stack = [];
+
+function pushView(crumbText, renderFn) {
+  stack.push({ crumb: crumbText, render: renderFn });
+  backBtn.style.display = stack.length > 1 ? 'inline-block' : 'none';
+  renderFn();
+}
+
+function goBack() {
+  if (stack.length <= 1) return;
+  stack.pop();
+  const top = stack[stack.length - 1];
+  backBtn.style.display = stack.length > 1 ? 'inline-block' : 'none';
+  top.render();
+}
+backBtn.onclick = goBack;
+
+async function api(path) {
+  const r = await fetch(path);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function viewMenu() {
+  crumb.textContent = 'menu';
+  searchBar.style.display = 'none';
+  content.innerHTML = '<div class="loader">loading…</div>';
+  const menu = await api('/api/menu');
+  const wrap = document.createElement('div');
+  wrap.className = 'menu';
+  menu.forEach(item => {
+    const a = document.createElement('a');
+    a.href = '#';
+    a.textContent = item.label;
+    a.onclick = (e) => {
+      e.preventDefault();
+      if (item.key === 'SEARCH') { searchBar.style.display = 'flex'; searchIn.focus(); return; }
+      pushView(item.label, () => viewList(item));
+    };
+    wrap.appendChild(a);
+  });
+  content.replaceChildren(wrap);
+}
+
+searchGo.onclick = () => {
+  const q = searchIn.value.trim().replace(/\s+/g, '-').toLowerCase();
+  if (!q) return;
+  const url = 'https://area51.porn/tags/' + encodeURIComponent(q) + '/';
+  pushView('search: ' + q, () => viewList({ key: 'SEARCH', label: 'Search: ' + q, url }));
+};
+searchIn.onkeydown = (e) => { if (e.key === 'Enter') searchGo.click(); };
+
+async function viewList(item) {
+  crumb.textContent = item.label;
+  searchBar.style.display = 'none';
+  content.innerHTML = '<div class="loader">loading…</div>';
+  try {
+    const data = await api('/api/list?url=' + encodeURIComponent(item.url) + '&type=' + encodeURIComponent(item.key));
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    data.items.forEach(p => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `<div class="thumb"></div><div class="meta"><div class="name">${p.name}</div></div>`;
+      card.onclick = () => pushView(p.name, () => viewCat(p, item.key));
+      grid.appendChild(card);
+    });
+    content.replaceChildren(grid);
+  } catch (e) {
+    content.innerHTML = `<div class="err">${e.message}</div>`;
+  }
+}
+
+async function viewCat(pageItem, kind) {
+  crumb.textContent = pageItem.name;
+  searchBar.style.display = 'none';
+  content.innerHTML = '<div class="loader">loading…</div>';
+  try {
+    const data = await api('/api/cat?url=' + encodeURIComponent(pageItem.url));
+    if (!data.items || !data.items.length) throw new Error('no items found');
+    
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    data.items.forEach(it => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const thumbStyle = it.thumb ? `style="background-image:url('${it.thumb}')"` : '';
+      card.innerHTML = `<div class="thumb" ${thumbStyle}></div><div class="meta"><div class="name">${it.name}</div></div>`;
+      card.onclick = () => {
+        if (it.url.includes('/view/')) playVideo(it);
+        else pushView(it.name, () => viewList({ key: kind, label: it.name, url: it.url }));
+      };
+      grid.appendChild(card);
+    });
+    content.replaceChildren(grid);
+  } catch (e) {
+    content.innerHTML = `<div class="err">${e.message}</div>`;
+  }
+}
+
+async function playVideo(item) {
+  playerWrap.classList.add('open');
+  player.src = '';
+  try {
+    const data = await api('/api/video?url=' + encodeURIComponent(item.url));
+    player.src = '/proxy?url=' + encodeURIComponent(data.url);
+    player.play().catch(() => {});
+  } catch (e) {
+    playerWrap.classList.remove('open');
+    alert('stream error: ' + e.message);
+  }
+}
+
+document.getElementById('player-close').onclick = () => {
+  player.pause(); player.src = ''; playerWrap.classList.remove('open');
+};
+
+// Boot
+pushView('menu', viewMenu);
+</script>
+</body>
+</html>
